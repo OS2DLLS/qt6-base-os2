@@ -13,7 +13,12 @@
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QScreen>
+#include <QtCore/QCoreApplication>
+#include <QtCore/QDateTime>
 #include <QtCore/QDebug>
+#include <QtCore/QFile>
+#include <QtCore/QHash>
+#include <QtCore/QTextStream>
 
 QT_BEGIN_NAMESPACE
 
@@ -22,6 +27,10 @@ namespace {
 constexpr ULONG WM_XST_MYNOTIFY = WM_USER + 1000;
 
 inline PCSZ asPcsz(const char *text) { return reinterpret_cast<PCSZ>(text); }
+
+// Original window procedures of the hidden WC_FRAME windows we subclass.
+static QHash<HWND, PFNWP> trayOldProcs;
+
 
 // xsystray notification codes (XST_IN_* from the public xsystray.h API)
 enum { XST_IN_MOUSE = 1, XST_IN_CONTEXT = 2, XST_IN_WHEEL = 3 };
@@ -57,13 +66,23 @@ bool resolveXsystray()
         return resolved;
     tried = true;
 
-    static QLibrary lib(QStringLiteral("xsystray"));
-    lib.setLoadHints(QLibrary::ResolveAllSymbolsHint);
-    if (!lib.load())
-        return false;
-    QLibrary *libPtr = &lib;
-    auto resolve = [libPtr](void *&ptr, const char *name) {
-        ptr = reinterpret_cast<void *>(libPtr->resolve(name));
+    static QLibrary *lib = nullptr;
+    if (!lib) {
+        const QString local = QCoreApplication::applicationDirPath()
+                              + QStringLiteral("/xsystray.dll");
+        lib = new QLibrary(QFile::exists(local) ? local : QStringLiteral("xsystray"));
+        lib->setLoadHints(QLibrary::ResolveAllSymbolsHint);
+        if (!lib->load()) {
+            qCWarning(lcQpaWindows, "QSystemTrayIcon: cannot load %s", qPrintable(lib->fileName()));
+            os2TrayLog(QStringLiteral("cannot load ") + lib->fileName());
+            return false;
+        }
+        qWarning(lcQpaWindows) << "QSystemTrayIcon: loaded" << lib->fileName();
+        os2TrayLog(QStringLiteral("loaded ") + lib->fileName());
+    }
+    QLibrary *loader = lib;
+    auto resolve = [loader](void *&ptr, const char *name) {
+        ptr = reinterpret_cast<void *>(loader->resolve(name));
         return ptr != nullptr;
     };
     if (!resolve(reinterpret_cast<void *&>(xstQueryVersion), "xstQuerySysTrayVersion") ||
@@ -75,6 +94,7 @@ bool resolveXsystray()
         !resolve(reinterpret_cast<void *&>(xstCreatedMsgId), "xstGetSysTrayCreatedMsgId") ||
         !resolve(reinterpret_cast<void *&>(xstMaxTextLen), "xstGetSysTrayMaxTextLen")) {
         qCWarning(lcQpaWindows, "QSystemTrayIcon: xsystray.dll not found or incomplete");
+        os2TrayLog(QStringLiteral("xsystray API incomplete"));
         return false;
     }
     wmXstCreated = xstCreatedMsgId();
@@ -115,12 +135,30 @@ HPOINTER iconToPointer(const QIcon &icon)
     header->cPlanes = 1;
     header->cBitCount = 32;
 
-    HPS hps = WinGetScreenPS(HWND_DESKTOP);
+    static PCSZ hdcData[4] = { "Display", NULL, NULL, NULL };
+    HDC hdc = DevOpenDC(NULLHANDLE, OD_MEMORY, "*", 4,
+                        (PDEVOPENDATA)hdcData, NULLHANDLE);
+    if (!hdc) {
+        os2TrayLog(QStringLiteral("DevOpenDC failed"));
+        return NULLHANDLE;
+    }
+    SIZEL size = { width, height };
+    HPS hps = GpiCreatePS(NULLHANDLE, hdc, &size,
+                          PU_PELS | GPIA_ASSOC | GPIT_MICRO);
+    if (hps == NULLHANDLE) {
+        os2TrayLog(QStringLiteral("GpiCreatePS failed"));
+        DevCloseDC(hdc);
+        return NULLHANDLE;
+    }
+    GpiCreateLogColorTable(hps, 0, LCOLF_RGB, 0, 0, NULL);
+
     HBITMAP color = GpiCreateBitmap(hps, header, CBM_INIT,
                                     reinterpret_cast<PBYTE>(image.bits()),
                                     reinterpret_cast<PBITMAPINFO2>(bmi));
     if (!color) {
-        WinReleasePS(hps);
+        os2TrayLog(QStringLiteral("GpiCreateBitmap color failed"));
+        GpiDestroyPS(hps);
+        DevCloseDC(hdc);
         return NULLHANDLE;
     }
 
@@ -146,18 +184,44 @@ HPOINTER iconToPointer(const QIcon &icon)
     HBITMAP andMask = GpiCreateBitmap(hps, header, CBM_INIT,
                                       reinterpret_cast<PBYTE>(combined.bits()),
                                       reinterpret_cast<PBITMAPINFO2>(bmi));
+    if (!andMask) {
+        os2TrayLog(QStringLiteral("GpiCreateBitmap mask failed"));
+        GpiDeleteBitmap(color);
+        GpiDestroyPS(hps);
+        DevCloseDC(hdc);
+        return NULLHANDLE;
+    }
+
+    // Apply the AND mask to the color bitmap, as Qt4's toPmHBITMAP() does.
+    GpiSetBitmap(hps, color);
+    POINTL points[4] = {
+        { 0, 0 }, { width - 1, height - 1 },
+        { 0, height }, { width, height * 2 }
+    };
+    points[0].y -= height;
+    points[1].y -= height;
+    IMAGEBUNDLE bundle = { CLR_TRUE, CLR_FALSE, FM_OVERPAINT, BM_OVERPAINT };
+    GpiSetAttrs(hps, PRIM_IMAGE,
+                IBB_COLOR | IBB_BACK_COLOR | IBB_MIX_MODE | IBB_BACK_MIX_MODE,
+                0, (PBUNDLE)&bundle);
+    GpiDrawBits(hps, reinterpret_cast<PBYTE>(combined.bits()),
+                reinterpret_cast<PBITMAPINFO2>(bmi), 4, points,
+                ROP_SRCAND, BBO_IGNORE);
+    GpiSetBitmap(hps, NULLHANDLE);
 
     POINTERINFO info;
     memset(&info, 0, sizeof(info));
-    info.fPointer = TRUE;
+    info.fPointer = FALSE;   // tray icon, not a mouse cursor
     info.hbmColor = color;
     info.hbmPointer = andMask;
     HPOINTER pointer = WinCreatePointerIndirect(HWND_DESKTOP, &info);
+    if (!pointer)
+        os2TrayLog(QStringLiteral("WinCreatePointerIndirect failed"));
 
     GpiDeleteBitmap(color);
-    if (andMask)
-        GpiDeleteBitmap(andMask);
-    WinReleasePS(hps);
+    GpiDeleteBitmap(andMask);
+    GpiDestroyPS(hps);
+    DevCloseDC(hdc);
     return pointer;
 }
 
@@ -175,12 +239,33 @@ MRESULT EXPENTRY trayWindowProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
             return (MRESULT)FALSE;
         }
     }
+    PFNWP oldProc = trayOldProcs.value(hwnd, nullptr);
+    if (oldProc)
+        return oldProc(hwnd, msg, mp1, mp2);
     return WinDefWindowProc(hwnd, msg, mp1, mp2);
 }
 
 } // namespace
 
-QOS2SystemTrayIcon::QOS2SystemTrayIcon() = default;
+void os2TrayLog(const QString &message)
+{
+    const QString dir = QCoreApplication::applicationDirPath();
+    if (!QFile::exists(dir + QStringLiteral("/tray-debug.txt")))
+        return;
+    QFile log(dir + QStringLiteral("/tray-debug.log"));
+    if (log.open(QIODevice::Append | QIODevice::WriteOnly)) {
+        QTextStream stream(&log);
+        stream << QDateTime::currentDateTime().toString(QStringLiteral("hh:mm:ss"))
+               << " " << message << "\n";
+    }
+}
+
+
+QOS2SystemTrayIcon::QOS2SystemTrayIcon()
+{
+    qWarning(lcQpaWindows, "QSystemTrayIcon: OS/2 xsystray backend created");
+    os2TrayLog(QStringLiteral("backend created"));
+}
 
 QOS2SystemTrayIcon::~QOS2SystemTrayIcon()
 {
@@ -189,31 +274,39 @@ QOS2SystemTrayIcon::~QOS2SystemTrayIcon()
 
 void QOS2SystemTrayIcon::init()
 {
-    if (!resolveXsystray() || !xstQueryVersion(nullptr, nullptr, nullptr))
+    if (!resolveXsystray())
         return;
 
-    static bool classRegistered = false;
-    if (!classRegistered) {
-        if (WinRegisterClass(NULLHANDLE, asPcsz("Qt6.QSystemTrayIcon"), trayWindowProc,
-                             CS_FRAME, sizeof(ULONG)))
-            classRegistered = true;
-    }
-    if (!classRegistered)
-        return;
-
-    m_hwnd = WinCreateWindow(HWND_DESKTOP, asPcsz("Qt6.QSystemTrayIcon"), nullptr,
+    // Use a standard WC_FRAME window and subclass it. Registering a custom
+    // class is unreliable here (WinRegisterClass/WinQueryClassInfo may both
+    // fail), while a frame window still has the HMQ required by xsystray.
+    m_hwnd = WinCreateWindow(HWND_DESKTOP, WC_FRAME, nullptr,
                              WS_CLIPSIBLINGS, 0, 0, 1, 1,
                              NULLHANDLE, HWND_TOP, 0, nullptr, nullptr);
-    if (!m_hwnd)
+    if (!m_hwnd) {
+        os2TrayLog(QStringLiteral("WinCreateWindow failed"));
         return;
+    }
     WinSetWindowULong(m_hwnd, QWL_USER, reinterpret_cast<ULONG>(this));
-    addToTray();
+    PFNWP previous = WinSubclassWindow(m_hwnd, trayWindowProc);
+    trayOldProcs.insert(m_hwnd, previous);
+    os2TrayLog(QStringLiteral("tray window created") + QString::number((quintptr)m_hwnd));
+    if (!xstQueryVersion(nullptr, nullptr, nullptr)) {
+        qCWarning(lcQpaWindows, "QSystemTrayIcon: xsystray widget not active, waiting for WM_XST_CREATED");
+        os2TrayLog(QStringLiteral("widget not active"));
+    }
+    // Do not add an icon here: QSystemTrayIcon calls init() before
+    // updateIcon(), so the real icon is not available yet. updateIcon() will
+    // perform the initial add once it has been called.
 }
 
 void QOS2SystemTrayIcon::cleanup()
 {
     removeFromTray();
     if (m_hwnd) {
+        PFNWP previous = trayOldProcs.take(m_hwnd);
+        if (previous)
+            WinSubclassWindow(m_hwnd, previous);
         WinSetWindowULong(m_hwnd, QWL_USER, 0);
         WinDestroyWindow(m_hwnd);
         m_hwnd = NULLHANDLE;
@@ -226,15 +319,30 @@ void QOS2SystemTrayIcon::cleanup()
 
 void QOS2SystemTrayIcon::addToTray()
 {
-    if (!m_hwnd || !xstAddIcon || m_added)
+    if (!m_hwnd || !xstAddIcon || m_added) {
+        os2TrayLog(QStringLiteral("addToTray skipped"));
         return;
-    if (m_icon == NULLHANDLE && !m_qicon.isNull())
-        m_icon = iconToPointer(m_qicon);
+    }
+    if (m_icon == NULLHANDLE) {
+        // The first setIcon() may not have happened yet; add a neutral
+        // placeholder so xstReplaceSysTrayIcon() has an entry to update.
+        QPixmap placeholder(16, 16);
+        placeholder.fill(Qt::black);
+        m_icon = iconToPointer(QIcon(placeholder));
+    }
+    if (m_icon == NULLHANDLE) {
+        qCWarning(lcQpaWindows, "QSystemTrayIcon: failed to create OS/2 pointer");
+        os2TrayLog(QStringLiteral("pointer creation failed"));
+        return;
+    }
     QByteArray tip = m_toolTip.toLocal8Bit();
     const ULONG maxLen = xstMaxTextLen ? xstMaxTextLen() : 512;
     if (maxLen && tip.length() >= static_cast<int>(maxLen))
         tip.truncate(maxLen - 1);
     m_added = xstAddIcon(m_hwnd, 0, m_icon, asPcsz(tip.constData()), WM_XST_MYNOTIFY, 0);
+    qWarning(lcQpaWindows) << "QSystemTrayIcon: xstAddIcon hwnd" << m_hwnd
+                          << "result" << m_added;
+    os2TrayLog(QStringLiteral("xstAddIcon result %1 hwnd %2").arg(m_added).arg((quintptr)m_hwnd));
 }
 
 void QOS2SystemTrayIcon::removeFromTray()
@@ -296,10 +404,23 @@ void QOS2SystemTrayIcon::updateIcon(const QIcon &icon)
 {
     m_qicon = icon;
     HPOINTER replacement = iconToPointer(icon);
-    if (replacement == NULLHANDLE)
+    if (replacement == NULLHANDLE) {
+        os2TrayLog(QStringLiteral("iconToPointer failed in updateIcon"));
         return;
-    if (m_added && xstReplaceIcon && m_hwnd)
-        xstReplaceIcon(m_hwnd, 0, replacement);
+    }
+    if (!m_added) {
+        if (m_icon != NULLHANDLE)
+            WinDestroyPointer(m_icon);
+        m_icon = replacement;
+        addToTray();
+        return;
+    }
+    if (!xstReplaceIcon || !m_hwnd || !xstReplaceIcon(m_hwnd, 0, replacement)) {
+        qCWarning(lcQpaWindows, "QSystemTrayIcon: xstReplaceSysTrayIcon failed");
+        os2TrayLog(QStringLiteral("replace failed"));
+        WinDestroyPointer(replacement);
+        return;
+    }
     if (m_icon != NULLHANDLE)
         WinDestroyPointer(m_icon);
     m_icon = replacement;

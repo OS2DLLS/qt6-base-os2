@@ -19,6 +19,8 @@
 
 QT_BEGIN_NAMESPACE
 
+void os2TrayLog(const QString &message);
+
 class QOS2SystemTrayIcon : public QPlatformSystemTrayIcon
 {
 public:

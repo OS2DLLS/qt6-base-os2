@@ -43,6 +43,7 @@
 #include "qos2keymapper.h"
 #include "qos2screen.h"
 #include "qos2services.h"
+#include "qos2systemtrayicon.h"
 #include "qos2theme.h"
 #include "qos2window.h"
 
@@ -79,6 +80,9 @@ QOS2Integration::QOS2Integration(const QStringList &paramList)
     sInstance = this;
 
     Q_UNUSED(paramList);
+
+    qWarning(lcQpaWindows, "QOS2Integration: qos2 platform plugin loaded");
+    os2TrayLog(QStringLiteral("qos2 platform plugin loaded"));
 
     // Make sure WM_PAINT/WM_SIZE etc. are handled synchronously.
     QWindowSystemInterface::setSynchronousWindowSystemEvents(true);

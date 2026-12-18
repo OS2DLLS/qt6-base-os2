@@ -184,6 +184,8 @@ QOS2Theme::~QOS2Theme()
 #ifndef QT_NO_SYSTEMTRAYICON
 QPlatformSystemTrayIcon *QOS2Theme::createPlatformSystemTrayIcon() const
 {
+    qWarning(lcQpaWindows, "QOS2Theme: createPlatformSystemTrayIcon");
+    os2TrayLog(QStringLiteral("createPlatformSystemTrayIcon called"));
     return new QOS2SystemTrayIcon;
 }
 #endif
