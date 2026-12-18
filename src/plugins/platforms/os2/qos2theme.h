@@ -41,6 +41,7 @@
 #define QOS2THEME_H
 
 #include <qpa/qplatformtheme.h>
+#include <qpa/qplatformsystemtrayicon.h>
 
 QT_BEGIN_NAMESPACE
 
@@ -53,6 +54,10 @@ public:
     QVariant themeHint(ThemeHint hint) const override;
     const QPalette *palette(Palette type = SystemPalette) const override { return mPalettes[type]; }
     const QFont *font(Font type = SystemFont) const override { return mFonts[type]; }
+
+#ifndef QT_NO_SYSTEMTRAYICON
+    QPlatformSystemTrayIcon *createPlatformSystemTrayIcon() const override;
+#endif
 
     static const char *name() { return "os2"; }
 

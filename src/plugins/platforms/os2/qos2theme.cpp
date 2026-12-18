@@ -42,6 +42,7 @@
 #include "qos2theme.h"
 
 #include "qos2context.h"
+#include "qos2systemtrayicon.h"
 
 #include <qpa/qplatformdialoghelper.h>
 
@@ -179,6 +180,13 @@ QOS2Theme::~QOS2Theme()
     clearPalettes();
     clearFonts();
 }
+
+#ifndef QT_NO_SYSTEMTRAYICON
+QPlatformSystemTrayIcon *QOS2Theme::createPlatformSystemTrayIcon() const
+{
+    return new QOS2SystemTrayIcon;
+}
+#endif
 
 QVariant QOS2Theme::themeHint(QPlatformTheme::ThemeHint hint) const
 {
