@@ -40,13 +40,61 @@
 #include "qos2cursor.h"
 #include "qos2screen.h"
 
+namespace {
+
+int pointerIdForCursor(Qt::CursorShape shape)
+{
+    switch (shape) {
+    case Qt::ArrowCursor:
+    case Qt::UpArrowCursor:
+    case Qt::PointingHandCursor:
+        return SPTR_ARROW;
+    case Qt::CrossCursor:
+        return SPTR_MOVE;
+    case Qt::WaitCursor:
+    case Qt::BusyCursor:
+        return SPTR_WAIT;
+    case Qt::IBeamCursor:
+        return SPTR_TEXT;
+    case Qt::SizeVerCursor:
+    case Qt::SplitVCursor:
+        return SPTR_SIZENS;
+    case Qt::SizeHorCursor:
+    case Qt::SplitHCursor:
+        return SPTR_SIZEWE;
+    case Qt::SizeBDiagCursor:
+        return SPTR_SIZENESW;
+    case Qt::SizeFDiagCursor:
+        return SPTR_SIZENWSE;
+    case Qt::SizeAllCursor:
+    case Qt::OpenHandCursor:
+    case Qt::ClosedHandCursor:
+    case Qt::DragMoveCursor:
+        return SPTR_MOVE;
+    case Qt::ForbiddenCursor:
+        return SPTR_ILLEGAL;
+    case Qt::WhatsThisCursor:
+        return SPTR_ICONQUESTION;
+    default:
+        return SPTR_ARROW;
+    }
+}
+
+} // namespace
+
 QOS2Cursor::QOS2Cursor()
 {
 }
 
 #ifndef QT_NO_CURSOR
-void QOS2Cursor::changeCursor(QCursor */*windowCursor*/, QWindow */*window*/)
+void QOS2Cursor::changeCursor(QCursor *windowCursor, QWindow *window)
 {
+    Q_UNUSED(window);
+
+    const Qt::CursorShape shape = windowCursor ? windowCursor->shape() : Qt::ArrowCursor;
+    HPOINTER pointer = WinQuerySysPointer(HWND_DESKTOP, pointerIdForCursor(shape), FALSE);
+    if (pointer)
+        WinSetPointer(HWND_DESKTOP, pointer);
 }
 #endif
 

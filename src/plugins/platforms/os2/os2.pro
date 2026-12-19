@@ -26,6 +26,7 @@ HEADERS = \
     qos2integration.h \
     qos2keymapper.h \
     qos2mime.h \
+    qos2mouse_p.h \
     qos2screen.h \
     qos2services.h \
     qos2theme.h \

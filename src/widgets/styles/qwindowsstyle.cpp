@@ -358,7 +358,11 @@ int QWindowsStylePrivate::fixedPixelMetric(QStyle::PixelMetric pm)
     case QStyle::PM_ToolBarItemMargin:
         return 1;
     case QStyle::PM_DockWidgetSeparatorExtent:
+#ifdef Q_OS_OS2
+        return 6;
+#else
         return 4;
+#endif
 #if QT_CONFIG(tabbar)
     case QStyle::PM_TabBarTabShiftHorizontal:
         return 0;
@@ -1009,6 +1013,26 @@ void QWindowsStyle::drawPrimitive(PrimitiveElement pe, const QStyleOption *opt, 
         break; }
 #if QT_CONFIG(dockwidget)
     case PE_IndicatorDockWidgetResizeHandle:
+#ifdef Q_OS_OS2
+        if (opt->rect.width() > 1 && opt->rect.height() > 1) {
+            const QColor light = opt->palette.light().color();
+            const QColor dark = opt->palette.dark().color();
+            const QPoint center = opt->rect.center();
+            // Match QFusionStyle's dock resize handle grip layout.
+            const bool verticalGrip = !(opt->state & State_Horizontal);
+            if (verticalGrip) {
+                for (int j = -6; j < 12; j += 3) {
+                    p->fillRect(center.x() + 1, center.y() + j, 2, 2, light);
+                    p->fillRect(center.x() + 1, center.y() + j, 1, 1, dark);
+                }
+            } else {
+                for (int i = -6; i < 12; i += 3) {
+                    p->fillRect(center.x() + i, center.y(), 2, 2, light);
+                    p->fillRect(center.x() + i, center.y(), 1, 1, dark);
+                }
+            }
+        }
+#endif
         break;
     case PE_FrameDockWidget:
         if (qstyleoption_cast<const QStyleOptionFrame *>(opt)) {

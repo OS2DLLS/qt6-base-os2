@@ -38,6 +38,7 @@
 ****************************************************************************/
 
 #include "qos2window.h"
+#include "qos2mouse_p.h"
 #include "qos2integration.h"
 #include "qos2keymapper.h"
 #include "qos2screen.h"
@@ -1289,6 +1290,10 @@ void QOS2Window::handleMouse(ULONG msg, MPARAM mp1, MPARAM mp2)
     if (WinGetKeyState(HWND_DESKTOP, VK_BUTTON3) & 0x8000)
         buttons |= Qt::MiddleButton;
 
+    // WinGetKeyState() is queue-based and can lag the native event.
+    // Apply the transition explicitly so QMouseEvent::buttons() is consistent.
+    buttons = qtOS2MouseButtonState(buttons, button, type);
+
     Qt::KeyboardModifiers modifiers;
     const USHORT flags = SHORT2FROMMP(mp2);
     const int extraKeyState = QOS2Integration::instance()->keyMapper()->extraKeyState();
@@ -1314,8 +1319,10 @@ void QOS2Window::handleMouse(ULONG msg, MPARAM mp1, MPARAM mp2)
     if (type == QEvent::MouseButtonPress && !hasMouseCapture()) {
         qCInfo(lcQpaEvents) << this << "Setting automatic mouse capture for" << window;
         setMouseGrabEnabled(true);
-        setFlag(AutoMouseCapture); // Important: after #setMouseGrabEnabled.
-    } else if (type == QEvent::MouseButtonRelease && hasMouseCapture() && testFlag(AutoMouseCapture)) {
+        if (hasMouseCapture())
+            setFlag(AutoMouseCapture); // Important: after #setMouseGrabEnabled.
+    } else if (type == QEvent::MouseButtonRelease && hasMouseCapture()
+               && testFlag(AutoMouseCapture) && !buttons) {
         qCInfo(lcQpaEvents) << this << "Releasing automatic mouse capture for" << window;
         setMouseGrabEnabled(false);
     }
